@@ -152,6 +152,53 @@ const EDIT = (() => {
     });
     return out;
   }
-  return {findFillers, findRepeats, keep, total, mapper, nextPlay, srt, vtt, text, edl, cues, norm, FILL};
+  /* ---------- titulky do obrazu (ASS pro FFmpeg/libass) ----------
+     words: [{w, s, e}] v čase výsledku; style: classic | karaoke | shorts; hook: {text, dur} */
+  function ass(words, opt) {
+    const W = opt.W, H = opt.H, vert = H > W, st = opt.style || 'classic';
+    const t = x => { x = Math.max(0, x); const cs = Math.round(x * 100); return `${Math.floor(cs / 360000)}:${String(Math.floor(cs / 6000) % 60).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`; };
+    const clean = x => String(x).replace(/[{}]/g, '').replace(/\n/g, ' ');
+    const base = Math.min(W, H);
+    const fsClassic = Math.round(base * (vert ? 0.062 : 0.05)), fsShort = Math.round(base * (vert ? 0.115 : 0.085)), fsHook = Math.round(base * (vert ? 0.072 : 0.06));
+    let out = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nScaledBorderAndShadow: yes\nWrapStyle: 0\n\n[V4+ Styles]\n`
+      + 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
+      + `Style: Sub,Montserrat,${fsClassic},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(fsClassic / 14))},1,2,${Math.round(W * 0.07)},${Math.round(W * 0.07)},${Math.round(H * (vert ? 0.2 : 0.08))},1\n`
+      + `Style: Short,Anton,${fsShort},&H00FFFFFF,&H0000FFFF,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,${Math.max(3, Math.round(fsShort / 12))},2,5,${Math.round(W * 0.06)},${Math.round(W * 0.06)},0,1\n`
+      + `Style: Hook,Anton,${fsHook},&H00FFFFFF,&H0000FFFF,&H00000000,&HB0000000,0,0,0,0,100,100,1,0,3,${Math.round(fsHook / 4)},0,8,${Math.round(W * 0.08)},${Math.round(W * 0.08)},${Math.round(H * 0.12)},1\n`
+      + '\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+    const ev = (a, b, style, txt, y) => { out += `Dialogue: 0,${t(a)},${t(b)},${style},,0,0,0,,${y || ''}${txt}\n`; };
+    if (opt.hook && opt.hook.text) ev(0, opt.hook.dur || 3, 'Hook', '{\\fad(150,250)}' + clean(opt.hook.text).toUpperCase());
+    const W2 = words.filter(w => w.w && w.e > w.s);
+    if (st === 'classic') {
+      const max = vert ? 30 : 42; let cur = null;
+      const flush = () => { if (cur) ev(cur.s, cur.e, 'Sub', clean(cur.text)); cur = null; };
+      for (const w of W2) {
+        if (cur && (cur.text.length + w.w.length + 1 > max || w.s - cur.e > 1 || w.e - cur.s > 4.5)) flush();
+        if (!cur) cur = {s:w.s, e:w.e, text:w.w}; else { cur.text += ' ' + w.w; cur.e = w.e; }
+        if (/[.!?…]$/.test(w.w) && cur.text.length > max * 0.4) flush();
+      }
+      flush();
+    } else {
+      // skupiny slov: karaoke až 5 slov / shorts 1–3 slova; právě řečené slovo žlutě
+      const maxW = st === 'shorts' ? 3 : 5, maxC = st === 'shorts' ? 18 : (vert ? 28 : 38), groups = []; let g = [];
+      for (const w of W2) {
+        const len = g.reduce((a, x) => a + x.w.length + 1, 0);
+        if (g.length && (g.length >= maxW || len + w.w.length > maxC || w.s - g[g.length - 1].e > 0.7)) { groups.push(g); g = []; }
+        g.push(w); if (/[.!?…,]$/.test(w.w) && g.length >= 2) { groups.push(g); g = []; }
+      }
+      if (g.length) groups.push(g);
+      for (const gr of groups) {
+        const end = gr[gr.length - 1].e + 0.15;
+        gr.forEach((w, i) => {
+          const a = i ? w.s : gr[0].s, b = i < gr.length - 1 ? gr[i + 1].s : end;
+          const txt = gr.map((x, k) => { const tx = clean(st === 'shorts' ? x.w.toUpperCase() : x.w); return k === i ? `{\\c&H0000FFFF&}${tx}{\\c&H00FFFFFF&}` : tx; }).join(' ');
+          const pop = st === 'shorts' && i === 0 ? '{\\fscx85\\fscy85\\t(0,90,\\fscx108\\fscy108)\\t(90,160,\\fscx100\\fscy100)}' : '';
+          ev(a, Math.max(b, a + 0.05), st === 'shorts' ? 'Short' : 'Sub', pop + txt, st === 'shorts' ? `{\\pos(${Math.round(W / 2)},${Math.round(H * (vert ? 0.66 : 0.78))})}` : '');
+        });
+      }
+    }
+    return out;
+  }
+  return {findFillers, findRepeats, keep, total, mapper, nextPlay, srt, vtt, text, edl, cues, norm, FILL, ass};
 })();
 if (typeof module !== 'undefined') module.exports = EDIT;

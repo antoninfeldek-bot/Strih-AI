@@ -7,11 +7,12 @@ const p2 = n => String(Math.floor(n)).padStart(2, '0');
 const fmt = (x, ms) => { x = Math.max(0, x || 0); const h = Math.floor(x / 3600); return (h ? h + ':' : '') + p2(x / 60 % 60) + ':' + p2(x % 60) + (ms ? '.' + String(Math.floor((x % 1) * 10)) : ''); };
 const NATIVE = !!window.st;
 
-const P = {   // projekt
-  file:null, media:null, words:[], cuts:[], lang:'auto', model:'base',
+const uid = () => Math.random().toString(36).slice(2, 9);
+const P = {   // projekt: víc záběrů (clips); media / words / cuts ukazují na právě otevřený záběr
+  file:null, clips:[], cur:0, edits:[], media:null, words:[], cuts:[], lang:'auto', model:'base',
   opt:{pauseOn:true, pauseMax:0.8, pauseKeep:0.3, trim:true, pad:0.05, fillWords:false},
 };
-const U = {segs:[], wave:null, undo:[], redo:[], playCuts:true, hideCut:false, showLow:true, search:'', hits:[], sel:null, zoom:1, busy:null, dirty:false, models:[], cur:-1, tlSel:null, showSub:true};
+const U = {segs:[], wave:null, undo:[], redo:[], playCuts:true, hideCut:false, showLow:true, search:'', hits:[], sel:null, zoom:1, busy:null, dirty:false, models:[], cur:-1, tlSel:null, showSub:true, view:'doc'};
 
 /* ---------- pomocné ---------- */
 function toast(t, ms) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => { d.style.opacity = 0; setTimeout(() => d.remove(), 400); }, ms || 2600); }
@@ -38,27 +39,63 @@ function redo() { if (!U.redo.length) return; U.undo.push(snapshot()); restoreSn
 function afterEdit() { U.ver = (U.ver || 0) + 1; dirty(); recalc(); renderDoc(); renderTools(); }
 function setCut(idx, cut) { if (!idx.length) return; pushUndo(); idx.forEach(i => { if (P.words[i]) P.words[i].cut = cut; }); afterEdit(); }
 
-/* ---------- otevření ---------- */
-async function openFile(file) {
-  if (!file) file = await st.open(); if (!file) return;
-  if (/\.strih$/i.test(file)) return openProject(file);
-  if (P.media && U.dirty && !confirm(T('Projekt má neuložené změny. Otevřít jiný soubor?'))) return;
-  const m = await st.probe(file);
-  if (!m.duration) { alert(T('Tenhle soubor neumím otevřít.') + (m.error ? '\n\n' + m.error : '')); return; }
-  Object.assign(P, {file:null, media:m, words:[], cuts:[]}); U.undo = []; U.redo = []; U.wave = null;
+/* ---------- záběry ---------- */
+function syncBack() { const c = P.clips[P.cur]; if (c) { c.media = P.media; c.words = P.words; c.cuts = P.cuts; c.wave = U.wave; } }
+function selectClip(i, keepView) {
+  if (!P.clips[i]) return; if (window.AI) AI.stopSeq();
+  syncBack(); P.cur = i; const c = P.clips[i];
+  P.media = c.media; P.words = c.words; P.cuts = c.cuts; U.wave = c.wave || null; U.undo = []; U.redo = []; U.tlSel = null; U.hits = []; U.search = '';
+  if (!keepView && U.view === 'edit') U.view = 'doc';
   const ov = $('#vid'); if (ov) { ov.pause(); ov.removeAttribute('src'); ov.load(); ov.remove(); }
-  dirty(false); render(); loadMedia(); loadWave();
+  recalc(); render(); loadMedia(); if (!U.wave) loadWave();
+}
+async function addClips(files) {
+  const bad = [];
+  for (const f of files) {
+    const m = await st.probe(f);
+    if (!m.duration) { bad.push(m.name + (m.error ? ' – ' + m.error : '')); continue; }
+    P.clips.push({id:uid(), media:m, words:[], cuts:[]});
+  }
+  if (bad.length) alert(T('Tyhle soubory neumím otevřít:') + '\n\n' + bad.join('\n'));
+}
+function removeClip(i) {
+  const c = P.clips[i]; if (!c) return;
+  if (!confirm(T('Odebrat záběr z projektu?') + '\n' + c.media.name)) return;
+  syncBack(); P.clips.splice(i, 1);
+  P.edits.forEach(e => { e.pieces = e.pieces.filter(p => p.ci !== i).map(p => p.ci > i ? Object.assign(p, {ci:p.ci - 1}) : p); });
+  dirty();
+  if (!P.clips.length) { Object.assign(P, {media:null, words:[], cuts:[], cur:0}); render(); return; }
+  P.cur = -1; selectClip(Math.min(i, P.clips.length - 1));
+}
+
+/* ---------- otevření ---------- */
+// otevřít / přidat záběry: když je projekt otevřený, nové soubory se PŘIDAJÍ jako další záběry
+async function openFile(files, fresh) {
+  if (!files) files = await st.open(); if (!files) return;
+  if (!Array.isArray(files)) files = [files];
+  const proj = files.find(f => /\.strih$/i.test(f)); if (proj) return openProject(proj);
+  if (!P.clips.length || fresh) {
+    if (P.clips.length && U.dirty && !confirm(T('Projekt má neuložené změny. Začít nový?'))) return;
+    syncBack(); Object.assign(P, {file:null, clips:[], edits:[], cur:0, media:null, words:[], cuts:[]});
+    await addClips(files); if (!P.clips.length) { render(); return; }
+    P.cur = -1; dirty(false); selectClip(0); return;
+  }
+  const n = P.clips.length; await addClips(files);
+  if (P.clips.length > n) { dirty(); toast('➕ ' + T('Přidáno záběrů') + ': ' + (P.clips.length - n)); selectClip(n); }
 }
 async function openProject(file) {
   const d = await st.readProject(file);
-  if (!d || !d.media) { alert(T('Tohle není projekt Střih AI.')); return; }
-  if (!(await st.exists(d.media.path))) {
-    const np = await st.relink(d.media.name); if (!np) return; d.media.path = np;
-  }
-  Object.assign(P, {file, media:d.media, words:d.words || [], cuts:d.cuts || [], lang:d.lang || 'auto', model:d.model || 'base'}); Object.assign(P.opt, d.opt || {});
-  U.undo = []; U.redo = []; U.wave = null; dirty(false); render(); loadMedia(); loadWave();
+  if (!d || !(d.media || d.clips)) { alert(T('Tohle není projekt Střih AI.')); return; }
+  await loadProj(d, file); dirty(false);
 }
-const projData = () => ({v:1, app:'strih-ai', media:P.media, words:P.words, cuts:P.cuts, lang:P.lang, model:P.model, opt:P.opt});
+const projData = () => { syncBack(); return {v:2, app:'strih-ai', clips:P.clips.map(c => ({id:c.id, media:c.media, words:c.words, cuts:c.cuts})), cur:P.cur, edits:P.edits, lang:P.lang, model:P.model, opt:P.opt}; };
+async function loadProj(d, file) {
+  const clips = d.clips || [{id:uid(), media:d.media, words:d.words || [], cuts:d.cuts || []}];   // v1 = jeden záběr
+  for (const c of clips) if (!(await st.exists(c.media.path))) { const np = await st.relink(c.media.name); if (!np) return false; c.media.path = np; c.media.proxy = null; }
+  if (window.AI) AI.stopSeq();
+  Object.assign(P, {file:file || null, clips, edits:d.edits || [], lang:d.lang || 'auto', model:d.model || 'base', cur:-1}); Object.assign(P.opt, d.opt || {});
+  selectClip(Math.min(d.cur || 0, clips.length - 1)); return true;
+}
 async function saveProject(as) {
   if (!P.media) return;
   const f = await st.saveProject({data:projData(), file:P.file, as}); if (!f) return;
@@ -89,6 +126,14 @@ async function makeProxy(why) {
 async function loadWave() { try { U.wave = await st.wave(P.media.path); drawTimeline(); } catch (e) {} }
 
 /* ---------- přepis ---------- */
+async function transcribeAll() {
+  syncBack(); const list = P.clips.map((c, i) => i).filter(i => !P.clips[i].words.length); if (!list.length) return;
+  for (const i of list) {
+    if (P.cur !== i) selectClip(i, true);
+    await transcribe(); if (!P.clips[i].words.length) break;   // chyba nebo zrušeno → stop
+  }
+  if (window.AI) AI.draw();
+}
 async function transcribe(range) {
   const prompt = $('#trFill') && $('#trFill').checked ? (P.lang === 'en' ? 'Um, uh, so, like, you know, I mean, hmm.' : 'Ehm, no, takže, hm, jakoby, prostě, ééé, vlastně.') : '';
   U.busy = {kind:'t', phase:'audio', pct:0}; render();
@@ -96,7 +141,7 @@ async function transcribe(range) {
   U.busy = null;
   if (!r.ok) { render(); if (r.error !== 'zrušeno') alert(T('Přepis selhal:') + ' ' + r.error); return; }
   if (!r.words.length) { render(); alert(T('V nahrávce jsem nenašel žádnou řeč.')); return; }
-  pushUndo(); P.words = r.words.map(w => Object.assign(w, {cut:false})); if (r.lang && P.lang === 'auto') P.detected = r.lang;
+  pushUndo(); P.words = r.words.map(w => Object.assign(w, {cut:false})); if (r.lang && P.lang === 'auto') P.detected = r.lang; syncBack();
   dirty(); recalc(); render(); toast('✅ ' + T('Přepsáno') + ': ' + P.words.length + ' ' + T('slov'));
 }
 
@@ -128,20 +173,27 @@ function render() {
         <button class="${U.showSub ? 'on' : ''}" data-a="sub" title="${T('Titulky v náhledu')}">CC</button>
         <button class="ghost" data-a="proxy" title="${T('Když se náhled trhá nebo nehraje: vyrobí lehkou kopii jen pro přehrávání (export je dál z originálu)')}">⚡</button>
       </div>
+      <div class="card" id="clips"></div>
       <div class="card" id="tools"></div>
     </section>
     <div class="split" id="split"></div>
     <section class="right">
-      <div class="tbar" id="tbar"></div>
-      <div class="doc ${U.hideCut ? 'hidecut' : ''} ${U.showLow ? 'showlow' : ''}" id="doc" tabindex="0"></div>
+      <div class="rtabs"><button class="${U.view === 'doc' ? 'on' : ''}" data-v="doc">📝 ${T('Přepis')}</button><button class="${U.view !== 'doc' ? 'on' : ''}" data-v="ai">✨ ${T('AI střih')}${P.edits.length ? ` <span class="badge">${P.edits.length}</span>` : ''}</button></div>
+      ${U.view === 'doc' ? `<div class="tbar" id="tbar"></div>
+      <div class="doc ${U.hideCut ? 'hidecut' : ''} ${U.showLow ? 'showlow' : ''}" id="doc" tabindex="0"></div>` : U.view === 'ai' ? `<div class="aiscroll" id="aiPanel"></div>` : `<div class="aiscroll" id="editView"></div>`}
     </section>` : `<section style="grid-column:1/-1">${emptyHtml()}</section>`}
   </main>
   <footer ${has ? '' : 'hidden'}><div class="tlbar"><span>${T('Časová osa')}</span><span class="dim">· ${T('táhni = vybrat úsek, klik = přejít')}</span><span class="sp"></span>
     <span id="tlSelBox"></span><button class="ghost" data-a="zout">−</button><button class="ghost" data-a="zin">+</button></div>
     <div class="tlw" id="tlw"><canvas id="tl"></canvas></div></footer>`;
   if (has && keepVid && keepVid.src) { const nv = $('#vid'); nv.replaceWith(keepVid); keepVid.id = 'vid'; }
-  if (has) { renderTbar(); renderDoc(); renderTools(); bindPlayer(); drawStats(); requestAnimationFrame(drawTimeline); }
+  if (has) { renderTbar(); renderDoc(); renderClips(); renderTools(); bindPlayer(); drawStats(); requestAnimationFrame(drawTimeline); if (U.view === 'ai') AI.panel(); if (U.view === 'edit') AI.editView(); }
   bindDrop();
+}
+function renderClips() {
+  const b = $('#clips'); if (!b) return; syncBack();
+  b.innerHTML = `<h3>🎞 ${T('Záběry')} <span class="dim">(${P.clips.length})</span></h3><div class="clist">${P.clips.map((c, i) => `<div class="clip ${i === P.cur ? 'sel' : ''}" data-clip="${i}"><span class="n">${esc(c.media.name)}</span><span class="dim">${fmt(c.media.duration)}</span><span>${c.words.length ? '✓' : (U.busy && U.busy.kind === 't' && i === P.cur ? '⏳' : '<span class="dim">' + T('nepřepsáno') + '</span>')}</span><button class="ghost" data-clipx="${i}" title="${T('Odebrat')}">✕</button></div>`).join('')}</div>
+    <div class="row"><button data-a="addclips">➕ ${T('Přidat záběry')}</button>${P.clips.some(c => !c.words.length) && P.clips.length > 1 ? `<button data-a="trall">▶ ${T('Přepsat všechny')}</button>` : ''}</div>`;
 }
 function emptyHtml() {
   return `<div class="empty"><div class="drop" id="drop"><div class="big">✂️</div><h1 style="margin:6px 0">${T('Střih videa podle textu')}</h1>
@@ -235,6 +287,8 @@ function bindPlayer() {
   const tick = () => {
     if (!document.body.contains(v)) return;
     const t = v.currentTime;
+    if (AI.tick(v)) { drawPlayhead(t); requestAnimationFrame(tick); return; }
+    if (v.style.transform) v.style.transform = '';
     if (!v.paused && U.playCuts && U.segs.length) {
       // skočit o 2 snímky dřív, ať neproblikne začátek vystřiženého slova
       const seg = U.segs.find(([a, b]) => t >= a - 0.001 && t < b);
@@ -263,6 +317,7 @@ function subtitle(t) {
 function seek(t, play) { const v = $('#vid'); if (!v) return; v.currentTime = Math.max(0, t); if (play) v.play().catch(() => {}); }
 function togglePlay() {
   const v = $('#vid'); if (!v) return;
+  if (AI.S.seq) { if (v.paused) v.play().catch(() => {}); else v.pause(); return; }
   if (v.paused) { if (U.playCuts && U.segs.length && EDIT.nextPlay(U.segs, v.currentTime) === -1) v.currentTime = U.segs[0][0]; v.play().catch(() => {}); } else v.pause();
 }
 
@@ -408,12 +463,14 @@ function bindDrop() {
   const z = document.body;
   z.ondragover = e => { e.preventDefault(); const d = $('#drop'); if (d) d.classList.add('over'); };
   z.ondragleave = () => { const d = $('#drop'); if (d) d.classList.remove('over'); };
-  z.ondrop = e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (!f || !NATIVE) return; const p = st.pathFor(f) || f.path; if (p) openFile(p); };
+  z.ondrop = e => { e.preventDefault(); if (!NATIVE) return; const ps = [...e.dataTransfer.files].map(f => st.pathFor(f) || f.path).filter(Boolean); if (ps.length) openFile(ps); };
 }
 async function act(a, el) {
   const v = $('#vid');
   switch (a) {
-    case 'open': return openFile();
+    case 'open': return openFile(null, true);
+    case 'addclips': return openFile();
+    case 'trall': return transcribeAll();
     case 'save': return saveProject(false);
     case 'undo': return undo(); case 'redo': return redo();
     case 'export': return exportMenu(el);
@@ -457,6 +514,9 @@ function init() {
   I18N.init();
   document.addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('[data-a]'); if (b && !b.disabled) { act(b.dataset.a, b); return; }
+    const vt = e.target.closest && e.target.closest('.rtabs [data-v]'); if (vt) { AI.stopSeq(); U.view = vt.dataset.v; render(); return; }
+    const cx = e.target.closest && e.target.closest('[data-clipx]'); if (cx) { removeClip(+cx.dataset.clipx); return; }
+    const cl = e.target.closest && e.target.closest('[data-clip]'); if (cl) { if (+cl.dataset.clip !== P.cur) selectClip(+cl.dataset.clip, true); return; }
     const g = e.target.closest && e.target.closest('[data-get]'); if (g) { if (!g.disabled) getModel(g.dataset.get); return; }   // tlačítko je uvnitř řádku modelu → musí být první
     const m = e.target.closest && e.target.closest('[data-m]'); if (m) { const md = U.models.find(x => x.id === m.dataset.m); if (md && md.have) { P.model = md.id; renderDoc(); } else if (md) toast(T('Tenhle model nejdřív stáhni (tlačítko vpravo).')); return; }
     const ts = e.target.closest && e.target.closest('.ts'); if (ts) { seek(+ts.dataset.t); return; }
@@ -482,7 +542,7 @@ function init() {
     if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); const f = $('#find'); if (f) f.focus(); return; }
     if (!P.media) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (U.tlSel && getSelection().isCollapsed) tlCut(true); else cutSel(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && U.view === 'doc') { e.preventDefault(); if (U.tlSel && getSelection().isCollapsed) tlCut(true); else cutSel(); }
     else if (e.key === 'ArrowLeft') { const v = $('#vid'); if (v) seek(v.currentTime - 5); }
     else if (e.key === 'ArrowRight') { const v = $('#vid'); if (v) seek(v.currentTime + 5); }
     else if (e.key === 'p' || e.key === 'P') { const b = document.querySelector('[data-a=pcuts]'); if (b) act('pcuts', b); }
@@ -504,14 +564,13 @@ function init() {
     // automatické ukládání
     setInterval(() => { if (P.media && U.dirty) st.autosave(Object.assign(projData(), {file:P.file})); }, 10000);
   }
+  AI.init();
   render();
   if (NATIVE) st.autoload().then(d => {
-    const r = $('#resume'); if (!d || !d.media || !r || P.media) return;
-    r.innerHTML = `<button data-a="resume">↺ ${T('Pokračovat:')} ${esc(d.media.name)}</button>`;
+    const r = $('#resume'), m0 = d && (d.media || (d.clips && d.clips[0] && d.clips[0].media)); if (!m0 || !r || P.media) return;
+    r.innerHTML = `<button data-a="resume">↺ ${T('Pokračovat:')} ${esc(m0.name)}${d.clips && d.clips.length > 1 ? ' + ' + (d.clips.length - 1) : ''}</button>`;
     r.querySelector('button').onclick = async () => {
-      if (!(await st.exists(d.media.path))) { const np = await st.relink(d.media.name); if (!np) return; d.media.path = np; }
-      Object.assign(P, {file:d.file || null, media:d.media, words:d.words || [], cuts:d.cuts || [], lang:d.lang || 'auto', model:d.model || 'base'}); Object.assign(P.opt, d.opt || {});
-      dirty(true); render(); loadMedia(); loadWave();
+      if (await loadProj(d, d.file)) dirty(true);
     };
   });
   else $('#app').insertAdjacentHTML('beforeend', `<p class="dim" style="position:fixed;bottom:8px;left:12px">${T('Ukázka v prohlížeči – přepis a export fungují jen v aplikaci.')}</p>`);

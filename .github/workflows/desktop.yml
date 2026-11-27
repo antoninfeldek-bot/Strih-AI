@@ -3,10 +3,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['electron/**', 'js/**', 'css/**', '*.html', 'package.json', 'build/**', '.github/workflows/desktop.yml']
+    paths: ['electron/**', 'js/**', 'css/**', '*.html', 'package.json', 'build/**', '.github/workflows/desktop.yml', '.github/llama_test.py']
 permissions:
   contents: write
 env:
+  TINY_LLM: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+  LLAMA_FLAGS: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
   MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
 jobs:
   mac:
@@ -35,6 +37,17 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGGML_METAL=$METAL -DGGML_METAL_EMBED_LIBRARY=ON
           cmake --build /tmp/wcpp/build --config Release -j 4 --target whisper-cli
           mkdir -p bin && cp /tmp/wcpp/build/bin/whisper-cli bin/ && codesign --force --sign - bin/whisper-cli && file bin/whisper-cli
+      - name: Build llama.cpp server (offline AI editing)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/lcpp
+          METAL=${{ matrix.arch == 'arm64' && 'ON' || 'OFF' }}
+          cmake -S /tmp/lcpp -B /tmp/lcpp/build $LLAMA_FLAGS -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGGML_METAL=$METAL -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=OFF
+          cmake --build /tmp/lcpp/build --config Release -j 4 --target llama-server
+          cp /tmp/lcpp/build/bin/llama-server bin/ && codesign --force --sign - bin/llama-server && file bin/llama-server && otool -L bin/llama-server
+      - name: Test offline AI (tiny model, JSON answer)
+        if: matrix.arch == 'arm64'
+        run: curl -fsSL -o /tmp/tiny.gguf "$TINY_LLM" && python3 .github/llama_test.py bin/llama-server /tmp/tiny.gguf
       - name: Bundle base model
         run: mkdir -p models && curl -fsSL -o models/ggml-base.bin "$MODEL_URL" && ls -la models
       - name: Test transcription (synthetic speech)
@@ -94,6 +107,14 @@ jobs:
             -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build /c/wcpp/build --config Release -j 4 --target whisper-cli
           mkdir -p bin && cp /c/wcpp/build/bin/Release/whisper-cli.exe bin/ && ls -la bin
+      - name: Build llama.cpp server (offline AI editing)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp /c/lcpp
+          cmake -S /c/lcpp -B /c/lcpp/build $LLAMA_FLAGS -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build /c/lcpp/build --config Release -j 4 --target llama-server
+          cp /c/lcpp/build/bin/Release/llama-server.exe bin/ && ls -la bin
+      - name: Test offline AI (tiny model, JSON answer)
+        run: curl -fsSL -o /c/tiny.gguf "$TINY_LLM" && python .github/llama_test.py bin/llama-server.exe /c/tiny.gguf
       - name: Bundle base model
         run: mkdir -p models && curl -fsSL -o models/ggml-base.bin "$MODEL_URL" && ls -la models
       - name: Test transcription (synthetic speech)

@@ -86,9 +86,9 @@ async function probe(file) {
 /* ---------- soubory ---------- */
 const MEDIA = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'mxf', 'mts', 'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'];
 ipcMain.handle('st:open', async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Video a zvuk', extensions: MEDIA }, { name: 'Projekt Střih AI', extensions: ['strih'] }] });
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Video, zvuk nebo projekt', extensions: [...MEDIA, 'strih'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
-  return r.filePaths[0];
+  return r.filePaths;
 });
 ipcMain.handle('st:probe', async (e, file) => ({ path: file, name: path.basename(file), ...(await probe(file)) }));
 ipcMain.handle('st:exists', (e, file) => { try { return fs.existsSync(file); } catch (er) { return false; } });
@@ -160,14 +160,10 @@ ipcMain.handle('st:wave', async (e, file) => {
 /* ---------- modely ---------- */
 ipcMain.handle('st:models', () => MODELS.map(m => ({ id: m.id, name: m.name, size: m.size, have: !!modelPath(m), bundled: fs.existsSync(path.join(MODELS_BUNDLED, m.file)) })));
 let dl = null;
-// stažení modelu: navazuje po výpadku (Range), hlídá zaseknutí, až 8 pokusů
-ipcMain.handle('st:modelGet', async (e, id) => {
-  const m = MODELS.find(x => x.id === id); if (!m) return { ok: false, error: 'neznámý model' };
-  if (modelPath(m)) return { ok: true };
+// stažení velkého souboru: navazuje po výpadku (Range), hlídá zaseknutí, až 8 pokusů
+async function download({ url, dest, sizeMB, id, channel }) {
   if (dl) return { ok: false, error: 'už se stahuje jiný model' };
-  fs.mkdirSync(MODELS_USER(), { recursive: true });
-  const tmp = path.join(MODELS_USER(), m.file + '.part'), url = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + m.file;
-  dl = { id }; let lastErr = '';
+  const tmp = dest + '.part'; dl = { id }; let lastErr = '';
   try {
     for (let attempt = 0; attempt < 8; attempt++) {
       let have = 0; try { have = fs.statSync(tmp).size; } catch (x) {}
@@ -188,7 +184,7 @@ ipcMain.handle('st:modelGet', async (e, id) => {
             kick(); got += value.length;
             if (!out.write(Buffer.from(value))) await new Promise(ok => out.once('drain', ok));
             const pct = total ? Math.floor(got / total * 100) : 0;
-            if (pct !== last) { last = pct; send('st:modelProgress', { id, pct, mb: Math.round(got / 1e6), retry: attempt > 0 && got - have < 2e6 }); }
+            if (pct !== last) { last = pct; send(channel, { id, pct, mb: Math.round(got / 1e6), retry: attempt > 0 && got - have < 2e6 }); }
           }
         } finally { clearTimeout(stall); await new Promise(ok => out.end(ok)); }
         if (total && got < total) throw new Error('spojení přerušeno');
@@ -196,16 +192,52 @@ ipcMain.handle('st:modelGet', async (e, id) => {
       } catch (er) {
         clearTimeout(stall); lastErr = ac.signal.aborted ? 'spojení se zaseklo' : er.message;
         if (attempt === 7) throw new Error(lastErr);
-        send('st:modelProgress', { id, pct: 0, mb: 0, retry: true });
+        send(channel, { id, pct: 0, mb: 0, retry: true });
         await new Promise(ok => setTimeout(ok, 2000 + attempt * 2000));
       }
     }
     const sz = fs.statSync(tmp).size;
-    if (sz < m.size * 0.9e6) throw new Error('soubor je neúplný (' + Math.round(sz / 1e6) + ' MB)');
-    fs.renameSync(tmp, path.join(MODELS_USER(), m.file));
+    if (sz < sizeMB * 0.9e6) throw new Error('soubor je neúplný (' + Math.round(sz / 1e6) + ' MB)');
+    fs.renameSync(tmp, dest);
     return { ok: true };
   } catch (er) { return { ok: false, error: er.message || lastErr }; }   // .part zůstane – příště se naváže
   finally { dl = null; }
+}
+ipcMain.handle('st:modelGet', async (e, id) => {
+  const m = MODELS.find(x => x.id === id); if (!m) return { ok: false, error: 'neznámý model' };
+  if (modelPath(m)) return { ok: true };
+  fs.mkdirSync(MODELS_USER(), { recursive: true });
+  return download({ url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + m.file, dest: path.join(MODELS_USER(), m.file), sizeMB: m.size, id, channel: 'st:modelProgress' });
+});
+require('./ai.js')({ ipcMain, send, BIN, exe, download });
+
+/* ---------- export střihu z víc záběrů (varianty, hrubý střih) ---------- */
+const FONTS = app.isPackaged ? path.join(process.resourcesPath, 'fonts') : path.join(__dirname, '..', 'fonts');
+ipcMain.handle('st:exportEdit', async (e, { files, pieces, W, H, fit, cx, ass, quality, name }) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: (name || 'strih') + '.mp4', filters: [{ name: 'MP4', extensions: ['mp4'] }] });
+  if (r.canceled) return { ok: false, canceled: true };
+  const out = r.filePath, inputs = [];
+  for (const f of files) { const i = await probe(f); inputs.push({ hasV: i.video, hasA: i.audio }); }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'strih-e-'));
+  try {
+    if (ass) { fs.writeFileSync(path.join(dir, 'edit.ass'), ass); fs.mkdirSync(path.join(dir, 'fonts')); for (const f of fs.readdirSync(FONTS)) if (/\.ttf$/i.test(f)) fs.copyFileSync(path.join(FONTS, f), path.join(dir, 'fonts', f)); }
+    const g = require('./editgraph.js')({ inputs, pieces, W, H, fit, cx, ass: !!ass });
+    fs.writeFileSync(path.join(dir, 'graph.txt'), g);
+    const total = pieces.reduce((a, p) => a + (p.e - p.s), 0);
+    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+    for (const f of files) args.push('-i', f);
+    args.push('-filter_complex_script', 'graph.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', quality === 'best' ? 'slow' : 'veryfast', '-crf', quality === 'best' ? '17' : '20',
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out);
+    exp = { cancel: false };
+    await new Promise((res, rej) => {
+      const p = spawn(FF, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); exp.p = p; let err = '';
+      p.stdout.on('data', d => { const m = /out_time_us=(\d+)/.exec(String(d)); if (m) send('st:xprogress', Math.min(100, Math.round(+m[1] / 1e6 / total * 100))); });
+      p.stderr.on('data', d => { err = (err + d).slice(-3000); });
+      p.on('error', rej); p.on('close', c => c === 0 ? res() : rej(new Error(exp.cancel ? 'zrušeno' : (err.trim().split('\n').pop() || 'chyba ' + c))));
+    });
+    return { ok: true, out };
+  } catch (er) { try { fs.unlinkSync(out); } catch (x) {} return { ok: false, error: er.message }; }
+  finally { exp = null; try { fs.rmSync(dir, { recursive: true, force: true }); } catch (x) {} }
 });
 
 /* ---------- přepis (whisper.cpp) ---------- */

@@ -7,7 +7,7 @@ button:hover{border-color:#3a4152;background:#212634} button:disabled{opacity:.4
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600} button.pri:hover{background:#6b4cf0}
 button.on{background:#2b2350;border-color:var(--acc)}
 button.ghost{background:transparent;border-color:transparent} button.ghost:hover{background:var(--panel2)}
-select,input[type=text],input[type=number],input[type=search]{background:#0f1218;border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+select,input:not([type]),input[type=text],input[type=password],input[type=number],input[type=search],textarea{color:var(--text,#e8eaf0);background:#0f1218;border:1px solid var(--line);border-radius:8px;padding:6px 9px}
 input[type=number]{width:70px}
 label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}
 .dim{color:var(--dim)} .sp{flex:1}
@@ -83,3 +83,32 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .help td{padding:3px 10px 3px 0;vertical-align:top}
 .pxbox{position:absolute;inset:auto 10% 40%;background:#000c;border:1px solid var(--line);border-radius:10px;padding:12px 14px;text-align:center;font-size:14px}
 .pxbox small{color:var(--dim);display:block;margin-top:4px}
+/* záběry */
+.clist{display:grid;gap:4px;max-height:190px;overflow:auto;margin-bottom:8px}
+.clip{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--panel2);cursor:pointer;border:1px solid transparent;font-size:13px}
+.clip.sel{border-color:var(--acc)} .clip .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* pravý panel: záložky */
+.rtabs{display:flex;gap:4px;padding:8px 12px 0;border-bottom:1px solid var(--line)}
+.rtabs button{border-radius:8px 8px 0 0;border-bottom:0;background:transparent} .rtabs button.on{background:var(--panel);border-color:var(--line);color:#fff}
+.aiscroll{flex:1;overflow:auto;padding:14px 18px 60px}
+.aiw{display:grid;gap:12px;max-width:900px}
+.aiw label{display:grid;gap:4px} .aiw textarea,.meta textarea{background:#0f1218;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;color:inherit;resize:vertical}
+.tasks{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;margin-top:10px}
+.task{display:grid;gap:3px;text-align:left;padding:12px;white-space:normal;background:var(--panel2)} .task b{font-size:15px} .task small{color:var(--dim)} .task:hover{border-color:var(--acc)}
+.task select{padding:2px 4px;font-size:12px}
+.aibusy{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px;background:#2b2350;border-radius:8px}
+.spin{width:16px;height:16px;border:2px solid #fff3;border-top-color:var(--acc2);border-radius:50%;animation:sp 0.8s linear infinite} @keyframes sp{to{transform:rotate(360deg)}}
+.warnc{background:#3a2a10;border-color:#7a5a20}
+.fixes{display:grid;gap:6px;max-height:360px;overflow:auto;margin-bottom:10px}
+.fix{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;background:var(--panel2);border-radius:8px;cursor:pointer}
+.fix .old{display:block;color:#f87171;text-decoration:line-through;font-size:13px} .fix .new{display:block;color:#86efac}
+.moms{padding-left:18px;margin:6px 0} .moms li{cursor:pointer;margin:4px 0} .moms li:hover{color:var(--acc2)}
+.edrow{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;padding:7px 9px;background:var(--panel2);border-radius:8px;margin:4px 0}
+.edhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px} .edhead input{font-size:16px;font-weight:600;min-width:200px;flex:1;max-width:420px}
+.meta{display:grid;gap:8px;margin-bottom:12px} .meta label{display:grid;gap:4px}
+.fx{margin-bottom:12px} .fxg{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;align-items:end} .fxg label{display:grid;gap:4px}
+.pieces{display:grid;gap:6px}
+.piece{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:start;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.piece.playing{border-color:var(--acc);background:#211b3d}
+.piece .num{font-weight:700;color:var(--acc2);text-align:center;padding-top:2px} .piece .pt{display:grid;gap:3px;font-size:15px} .piece .pb{display:flex;gap:2px}
+.player video{transition:transform .12s}
