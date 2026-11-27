@@ -7,7 +7,7 @@ Stáhni z [Releases](https://github.com/antoninfeldek-bot/Strih-AI/releases/late
 
 ## Jak se s tím pracuje
 1. **📂 Otevřít** (nebo přetáhni soubory do okna) – video i zvuk (MP4, MOV, MKV, MP3, WAV, M4A…). Můžeš vybrat **víc záběrů najednou**; když je projekt otevřený, další soubory se přidají. Záběry jsou vlevo v kartě **🎞 Záběry** – klik = přepnout, ✕ = odebrat.
-2. Vpravo vyber **jazyk** a **přesnost** a klikni **▶ Přepsat** (nebo **Přepsat všechny** pro všechny záběry). Běží to v počítači, bez internetu.
+2. Vpravo vyber **jazyk** a **přesnost** a klikni **▶ Přepsat** – když máš víc záběrů, je tam velké tlačítko **▶ Přepsat všechny záběry**, které je přepíše jeden po druhém (uvidíš „Záběr 2 / 5“). Běží to v počítači, bez internetu.
    - *Rychlý (base)* je v aplikaci. *Přesnější* a *Nejpřesnější* se stáhnou jednou (190–574 MB), pak fungují offline. Pro češtinu doporučuju **Nejpřesnější**.
    - Nech zapnuté **Zachytit vatu**, ať přepis zapíše i „ehm“ a „ééé“.
 3. **Stříhej v textu:** označ slova myší a zmáčkni **Delete** (znovu = vrátit). Klik na slovo = přejde tam. **Dvojklik** = oprava textu (čas zůstane).

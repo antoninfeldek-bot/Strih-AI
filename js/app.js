@@ -128,21 +128,26 @@ async function loadWave() { try { U.wave = await st.wave(P.media.path); drawTime
 /* ---------- přepis ---------- */
 async function transcribeAll() {
   syncBack(); const list = P.clips.map((c, i) => i).filter(i => !P.clips[i].words.length); if (!list.length) return;
+  U.batch = {n:list.length, i:0, done:0};
   for (const i of list) {
-    if (P.cur !== i) selectClip(i, true);
-    await transcribe(); if (!P.clips[i].words.length) break;   // chyba nebo zrušeno → stop
+    if (!U.batch) break;                                   // zrušeno
+    U.batch.i++; if (P.cur !== i) selectClip(i, true);
+    await transcribe(true); if (!P.clips[i].words.length) break;   // chyba nebo zrušeno → stop
+    U.batch && U.batch.done++;
   }
+  const done = U.batch ? U.batch.done : 0; U.batch = null; render();
+  if (done > 1) toast('✅ ' + T('Přepsáno záběrů') + ': ' + done);
   if (window.AI) AI.draw();
 }
-async function transcribe(range) {
-  const prompt = $('#trFill') && $('#trFill').checked ? (P.lang === 'en' ? 'Um, uh, so, like, you know, I mean, hmm.' : 'Ehm, no, takže, hm, jakoby, prostě, ééé, vlastně.') : '';
+async function transcribe(batch) {
+  const prompt = U.fill !== false ? (P.lang === 'en' ? 'Um, uh, so, like, you know, I mean, hmm.' : 'Ehm, no, takže, hm, jakoby, prostě, ééé, vlastně.') : '';
   U.busy = {kind:'t', phase:'audio', pct:0}; render();
   const r = await st.transcribe({file:P.media.path, lang:P.lang, model:P.model, prompt});
   U.busy = null;
   if (!r.ok) { render(); if (r.error !== 'zrušeno') alert(T('Přepis selhal:') + ' ' + r.error); return; }
   if (!r.words.length) { render(); alert(T('V nahrávce jsem nenašel žádnou řeč.')); return; }
   pushUndo(); P.words = r.words.map(w => Object.assign(w, {cut:false})); if (r.lang && P.lang === 'auto') P.detected = r.lang; syncBack();
-  dirty(); recalc(); render(); toast('✅ ' + T('Přepsáno') + ': ' + P.words.length + ' ' + T('slov'));
+  dirty(); recalc(); render(); if (!batch) toast('✅ ' + T('Přepsáno') + ': ' + P.words.length + ' ' + T('slov'));
 }
 
 /* ---------- vykreslení ---------- */
@@ -237,7 +242,7 @@ function renderDoc() {
 function lang() { return P.lang !== 'auto' ? P.lang : (P.detected || 'cs'); }
 function trHtml() {
   const L = [['auto', T('Rozpoznat automaticky')], ['cs', 'Čeština'], ['sk', 'Slovenčina'], ['en', 'English'], ['de', 'Deutsch'], ['pl', 'Polski'], ['fr', 'Français'], ['es', 'Español'], ['it', 'Italiano'], ['uk', 'Українська'], ['ru', 'Русский']];
-  if (U.busy && U.busy.kind === 't') return `<div class="empty"><div class="trbox"><h2 style="margin:0">⏳ ${U.busy.phase === 'audio' ? T('Připravuji zvuk…') : T('Přepisuji řeč…')}</h2>
+  if (U.busy && U.busy.kind === 't') return `<div class="empty"><div class="trbox">${U.batch ? `<div class="dim">🎞 ${T('Záběr')} ${U.batch.i} / ${U.batch.n} · ${esc(P.media.name)}</div>` : ''}<h2 style="margin:0">⏳ ${U.busy.phase === 'audio' ? T('Připravuji zvuk…') : T('Přepisuji řeč…')}</h2>
     <div class="prog"><i id="tprog" style="width:${U.busy.pct}%"></i></div><div class="row"><span class="dim" id="tpct">${U.busy.pct} %</span><span class="sp"></span><button data-a="cancel">${T('Zrušit')}</button></div>
     <p class="dim">${T('Běží přímo v tomhle počítači, nic se neposílá na internet. Hodina záznamu trvá podle počítače a modelu zhruba 3–20 minut.')}</p></div></div>`;
   return `<div class="empty"><div class="trbox"><h2 style="margin:0">🎙 ${T('Přepsat řeč na text')}</h2>
@@ -245,10 +250,18 @@ function trHtml() {
     <div><div style="margin-bottom:4px">${T('Přesnost')}</div><div class="models" id="models">${U.models.map(m => `<div class="model ${m.id === P.model ? 'sel' : ''}" data-m="${m.id}"><span class="n">${T(m.name)} <span class="dim">· ${m.size} MB</span></span>
       ${m.have ? (m.bundled ? `<span class="dim">${T('v aplikaci')}</span>` : '✓') : `<button data-get="${m.id}" id="get-${m.id}">⬇ ${T('Stáhnout')}</button>`}</div>`).join('') || `<span class="dim">…</span>`}</div>
       <p class="dim" style="margin:6px 0 0">${T('Model se stahuje jen jednou, pak funguje bez internetu. Pro češtinu doporučuju „Nejpřesnější“.')}</p></div>
-    <label class="chk"><input type="checkbox" id="trFill" checked> ${T('Zachytit vatu (ehm, hm, ééé) – ať ji jde vystřihnout')}</label>
-    <button class="pri" data-a="tr" style="justify-self:start;padding:9px 18px">▶ ${T('Přepsat')} (${fmt(P.media.duration)})</button></div></div>`;
+    <label class="chk"><input type="checkbox" id="trFill" ${U.fill !== false ? 'checked' : ''}> ${T('Zachytit vatu (ehm, hm, ééé) – ať ji jde vystřihnout')}</label>
+    ${trBtns()}</div></div>`;
+}
+function trBtns() {
+  const un = P.clips.filter(c => !c.words.length);
+  const one = `<button class="${un.length > 1 ? '' : 'pri'}" data-a="tr" style="justify-self:start;padding:9px 18px">▶ ${un.length > 1 ? T('Jen tenhle záběr') : T('Přepsat')} (${fmt(P.media.duration)})</button>`;
+  if (un.length < 2) return one;
+  const tot = un.reduce((a, c) => a + (c.media.duration || 0), 0);
+  return `<div class="row" style="flex-wrap:wrap;gap:8px"><button class="pri" data-a="trall" style="padding:9px 18px">▶ ${T('Přepsat všechny záběry')} (${un.length} · ${fmt(tot)})</button>${one}</div>`;
 }
 function bindTr() {
+  const fc = $('#trFill'); if (fc) fc.onchange = () => { U.fill = fc.checked; };
   const l = $('#trLang'); if (l) l.onchange = () => { P.lang = l.value; };
   if (!U.models.length && NATIVE) st.models().then(m => { U.models = m; if (!m.find(x => x.id === P.model && x.have)) P.model = (m.find(x => x.have) || {id:'base'}).id; renderDoc(); });
 }
@@ -484,7 +497,7 @@ async function act(a, el) {
     case 'sub': U.showSub = !U.showSub; el.classList.toggle('on', U.showSub); return;
     case 'tr': return transcribe();
     case 'retr': if (!confirm(T('Přepsat znovu? Střihy a opravy textu se zahodí (jde vrátit přes Zpět).'))) return; pushUndo(); P.words = []; recalc(); renderTbar(); renderDoc(); renderTools(); return;
-    case 'cancel': return st.cancel();
+    case 'cancel': U.batch = null; return st.cancel();
     case 'cut': return cutSel(true); case 'uncut': return cutSel(false);
     case 'cuthits': setCut([...new Set(U.hits)], true); return;
     case 'cutfill': return setCut(EDIT.findFillers(P.words, lang(), P.opt.fillWords), true);

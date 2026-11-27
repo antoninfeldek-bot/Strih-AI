@@ -193,6 +193,10 @@ const I18N = (() => {
   "nepřepsáno": "not transcribed",
   "Odebrat": "Remove",
   "Přidat záběry": "Add clips",
+  "Přepsáno záběrů": "Clips transcribed",
+  "Záběr": "Clip",
+  "Jen tenhle záběr": "Only this clip",
+  "Přepsat všechny záběry": "Transcribe all clips",
 };
   let lang = 'cs';
   return {
