@@ -1,0 +1,131 @@
+name: Desktop app (Mac + Windows)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['electron/**', 'js/**', 'css/**', '*.html', 'package.json', 'build/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: write
+env:
+  MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Version number = release number
+        run: npm pkg set version=1.0.${{ github.run_number }}
+      - name: Install (FFmpeg for ${{ matrix.arch }})
+        run: npm install --no-audit --no-fund
+        env:
+          npm_config_arch: ${{ matrix.arch }}
+      - name: Build whisper.cpp (offline speech recognition)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp /tmp/wcpp
+          METAL=${{ matrix.arch == 'arm64' && 'ON' || 'OFF' }}
+          cmake -S /tmp/wcpp -B /tmp/wcpp/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGGML_METAL=$METAL -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build /tmp/wcpp/build --config Release -j 4 --target whisper-cli
+          mkdir -p bin && cp /tmp/wcpp/build/bin/whisper-cli bin/ && codesign --force --sign - bin/whisper-cli && file bin/whisper-cli
+      - name: Bundle base model
+        run: mkdir -p models && curl -fsSL -o models/ggml-base.bin "$MODEL_URL" && ls -la models
+      - name: Test transcription (synthetic speech)
+        run: |
+          say -o /tmp/s.aiff "Hello, this is a test of the editing app. Um, I think it works really well."
+          node_modules/ffmpeg-static/ffmpeg -hide_banner -loglevel error -y -i /tmp/s.aiff -ac 1 -ar 16000 -c:a pcm_s16le /tmp/s.wav
+          bin/whisper-cli -m models/ggml-base.bin -f /tmp/s.wav -l en -ml 1 -sow -ojf -of /tmp/out -pp -np 2>&1 | tail -5
+          python3 -c "import json;d=json.load(open('/tmp/out.json'));t=d['transcription'];print(len(t),'words:',' '.join(x['text'].strip() for x in t));print(t[0]['offsets'],t[0]['tokens'][0].get('p'))"
+      - name: Build app
+        run: npx electron-builder --mac dir --${{ matrix.arch }} --publish never
+      - name: Ad-hoc sign + DMG
+        run: |
+          APP=$(ls -d dist/mac*/*.app | head -1)
+          xattr -cr "$APP"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --verbose=2 "$APP"
+          mkdir -p out
+          STAGE=$(mktemp -d); cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "Strih AI" -srcfolder "$STAGE" -ov -format UDZO "out/Strih-AI-mac-${{ matrix.arch }}.dmg"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Strih-AI-mac-${{ matrix.arch }}
+          path: out/*.dmg
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.dmg
+          tag_name: v1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          name: Střih AI v1.0.${{ github.run_number }}
+          body: |
+            **Mac s čipem M1/M2/M3/M4:** `Strih-AI-mac-arm64.dmg` · **Starší Mac s Intelem:** `Strih-AI-mac-x64.dmg` · **Windows 10/11:** `Strih-AI-windows-x64-setup.exe`
+
+            **Mac:** otevři .dmg a přetáhni Strih AI do Aplikací. Při prvním spuštění: Nastavení systému → Soukromí a zabezpečení → „Přesto otevřít“.
+            **Windows:** spusť instalátor. Když se objeví „Systém Windows ochránil váš počítač“, klikni na „Další informace“ → „Přesto spustit“.
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Version number = release number
+        run: npm pkg set version=1.0.${{ github.run_number }}
+      - name: Install (FFmpeg for Windows)
+        run: npm install --no-audit --no-fund
+      - name: Build whisper.cpp (offline speech recognition)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp /c/wcpp
+          cmake -S /c/wcpp -B /c/wcpp/build -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF \
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build /c/wcpp/build --config Release -j 4 --target whisper-cli
+          mkdir -p bin && cp /c/wcpp/build/bin/Release/whisper-cli.exe bin/ && ls -la bin
+      - name: Bundle base model
+        run: mkdir -p models && curl -fsSL -o models/ggml-base.bin "$MODEL_URL" && ls -la models
+      - name: Test transcription (synthetic speech)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $s.SetOutputToWaveFile("$env:RUNNER_TEMP\s0.wav"); $s.Speak("Hello, this is a test of the editing app. I think it works really well."); $s.Dispose()
+          node_modules\ffmpeg-static\ffmpeg.exe -hide_banner -loglevel error -y -i "$env:RUNNER_TEMP\s0.wav" -ac 1 -ar 16000 -c:a pcm_s16le "$env:RUNNER_TEMP\s.wav"
+          bin\whisper-cli.exe -m models\ggml-base.bin -f "$env:RUNNER_TEMP\s.wav" -l en -ml 1 -sow -ojf -of "$env:RUNNER_TEMP\out" -pp -np
+          $j = Get-Content "$env:RUNNER_TEMP\out.json" -Raw | ConvertFrom-Json
+          "{0} words: {1}" -f $j.transcription.Count, (($j.transcription | ForEach-Object { $_.text.Trim() }) -join ' ')
+      - name: Build app
+        run: npx electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Collect installer
+        run: mkdir -p out && cp "$(ls dist/*.exe | head -1)" out/Strih-AI-windows-x64-setup.exe && ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Strih-AI-windows-x64
+          path: out/*.exe
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.exe
+          tag_name: v1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          name: Střih AI v1.0.${{ github.run_number }}
+          body: |
+            **Mac s čipem M1/M2/M3/M4:** `Strih-AI-mac-arm64.dmg` · **Starší Mac s Intelem:** `Strih-AI-mac-x64.dmg` · **Windows 10/11:** `Strih-AI-windows-x64-setup.exe`
+
+            **Mac:** otevři .dmg a přetáhni Strih AI do Aplikací. Při prvním spuštění: Nastavení systému → Soukromí a zabezpečení → „Přesto otevřít“.
+            **Windows:** spusť instalátor. Když se objeví „Systém Windows ochránil váš počítač“, klikni na „Další informace“ → „Přesto spustit“.

@@ -1,0 +1,25 @@
+{
+  "name": "strih-ai",
+  "productName": "Strih AI",
+  "version": "1.0.0",
+  "description": "Střih AI – střih videa podle textu, offline přepis řeči (whisper.cpp)",
+  "main": "electron/main.js",
+  "author": "antoninfeldek-bot",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": { "start": "electron ." },
+  "dependencies": { "ffmpeg-static": "^5.2.0" },
+  "devDependencies": { "electron": "latest", "electron-builder": "latest" },
+  "build": {
+    "appId": "ai.strih.app",
+    "productName": "Strih AI",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["index.html", "css/**", "js/**", "electron/**", "package.json"],
+    "asarUnpack": ["node_modules/ffmpeg-static/**"],
+    "extraResources": [{ "from": "bin", "to": "bin" }, { "from": "models", "to": "models" }],
+    "mac": { "category": "public.app-category.video", "icon": "build/icon.png", "identity": null, "hardenedRuntime": false,
+      "extendInfo": { "CFBundleDisplayName": "Střih AI" } },
+    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false, "createDesktopShortcut": true, "shortcutName": "Střih AI" }
+  }
+}
