@@ -44,7 +44,7 @@ async function openFile(file) {
   if (/\.strih$/i.test(file)) return openProject(file);
   if (P.media && U.dirty && !confirm(T('Projekt má neuložené změny. Otevřít jiný soubor?'))) return;
   const m = await st.probe(file);
-  if (!m.duration) { alert(T('Tenhle soubor neumím otevřít.')); return; }
+  if (!m.duration) { alert(T('Tenhle soubor neumím otevřít.') + (m.error ? '\n\n' + m.error : '')); return; }
   Object.assign(P, {file:null, media:m, words:[], cuts:[]}); U.undo = []; U.redo = []; U.wave = null;
   dirty(false); render(); loadMedia(); loadWave();
 }

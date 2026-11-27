@@ -66,13 +66,18 @@ function run(cmd, args, { onErr, onOut, signal } = {}) {
 }
 // délka, rozměry a fps z výpisu FFmpegu (ffprobe v aplikaci není)
 async function probe(file) {
-  const r = await run(FF, ['-hide_banner', '-i', file]).catch(e => ({ err: String(e.message) }));
-  const s = r.err || '';
+  // FFmpeg bez výstupního souboru vždy skončí „chybou“ – potřebujeme celý výpis, ne jen konec
+  const s = await new Promise(res => {
+    let err = ''; const p = spawn(FF, ['-hide_banner', '-i', file], { stdio: ['ignore', 'ignore', 'pipe'] });
+    p.stderr.on('data', d => { err += d; });
+    p.on('error', e => res('ERROR ' + e.message)); p.on('close', () => res(err));
+  });
   const m = /Duration: (\d+):(\d+):([\d.]+)/.exec(s), v = /Video: .*?, (\d{2,5})x(\d{2,5})[ ,]/.exec(s), f = /([\d.]+) fps/.exec(s);
   return {
     duration: m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0,
     w: v ? +v[1] : 0, h: v ? +v[2] : 0, fps: f ? +f[1] : 0,
     video: /Stream #.*Video:/.test(s) && !/Video: (mjpeg|png).*attached pic/.test(s), audio: /Stream #.*Audio:/.test(s),
+    error: m ? '' : (s.trim().split('\n').slice(-2).join(' ') || 'FFmpeg nic nevrátil').slice(0, 300),
   };
 }
 
