@@ -1,0 +1,18 @@
+name: Check model downloads
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Headers
+        run: |
+          for f in ggml-base.bin ggml-small-q5_1.bin ggml-medium-q5_0.bin ggml-large-v3-turbo-q5_0.bin; do
+            echo "== $f"; curl -sIL "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$f" | grep -iE "^HTTP|content-length|^location" | sed 's/?.*//' ; done
+      - name: Node fetch (like the app)
+        run: |
+          cat > t.mjs <<'X'
+          const url='https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin';
+          const r=await fetch(url); console.log('status',r.status,'len',r.headers.get('content-length'),'url',r.url.split('?')[0]);
+          let got=0; const rd=r.body.getReader(); const t0=Date.now(); for(;;){const {done,value}=await rd.read(); if(done)break; got+=value.length;} console.log('got',got,'s',(Date.now()-t0)/1000);
+          X
+          node t.mjs
