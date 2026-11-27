@@ -11,5 +11,6 @@ contextBridge.exposeInMainWorld('st', {
   transcribe: o => inv('st:transcribe', o), cancel: () => inv('st:cancel'), onT: cb => ipcRenderer.on('st:tprogress', (e, d) => cb(d)),
   exportMedia: o => inv('st:exportMedia', o), onX: cb => ipcRenderer.on('st:xprogress', (e, d) => cb(d)),
   pathFor: f => { try { return webUtils.getPathForFile(f); } catch (e) { return ''; } },
-  fileUrl: p => 'file://' + (p.startsWith('/') ? '' : '/') + p.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/').replace(/^\/([A-Za-z])%3A/, '/$1:'),
+  fileUrl: p => require('url').pathToFileURL(p).href,
+  proxy: f => inv('st:proxy', f), onP: cb => ipcRenderer.on('st:pprogress', (e, d) => cb(d)),
 });

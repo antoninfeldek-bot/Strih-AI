@@ -2,6 +2,7 @@
 /* Čeština / English. T('český text') → anglický, když je zapnutá angličtina. */
 const I18N = (() => {
   const EN = {
+"Připravuji plynulý náhled…":"Preparing a smooth preview…","Tenhle formát přehrávač neumí přímo. Export bude dál z originálu v plné kvalitě.":"The player can’t play this format directly. Export still uses the original in full quality.","Náhled se nepodařilo připravit:":"Couldn’t prepare the preview:","Náhled je připravený":"Preview is ready","Když se náhled trhá nebo nehraje: vyrobí lehkou kopii jen pro přehrávání (export je dál z originálu)":"If the preview stutters or doesn’t play: makes a light copy just for playback (export still uses the original)","Náhled už je lehká kopie":"The preview is already a light copy","Tenhle model nejdřív stáhni (tlačítko vpravo).":"Download this model first (button on the right).","Navazuji…":"Resuming…","Připojuji…":"Connecting…","Zkontroluj internet a zkus to znovu – stahování naváže, kde skončilo.":"Check your internet and try again – the download continues where it stopped.","Model stažený – funguje i bez internetu":"Model downloaded – works offline too",
 "Zrušit": "Cancel",
 "OK": "OK",
 "Projekt má neuložené změny. Otevřít jiný soubor?": "The project has unsaved changes. Open another file?",

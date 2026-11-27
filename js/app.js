@@ -46,6 +46,7 @@ async function openFile(file) {
   const m = await st.probe(file);
   if (!m.duration) { alert(T('Tenhle soubor neumím otevřít.') + (m.error ? '\n\n' + m.error : '')); return; }
   Object.assign(P, {file:null, media:m, words:[], cuts:[]}); U.undo = []; U.redo = []; U.wave = null;
+  const ov = $('#vid'); if (ov) { ov.pause(); ov.removeAttribute('src'); ov.load(); ov.remove(); }
   dirty(false); render(); loadMedia(); loadWave();
 }
 async function openProject(file) {
@@ -63,11 +64,27 @@ async function saveProject(as) {
   const f = await st.saveProject({data:projData(), file:P.file, as}); if (!f) return;
   P.file = f; dirty(false); toast('💾 ' + T('Uloženo'));
 }
+// formáty, které přehrávač v aplikaci neumí → rovnou náhledová kopie
+const NOPLAY = ['prores', 'dnxhd', 'mpeg2video', 'dvvideo', 'cfhd', 'v210', 'rawvideo', 'mpeg4', 'msmpeg4v3', 'wmv3', 'vc1', 'h263'];
 function loadMedia() {
   const v = $('#vid'); if (!v || !P.media) return;
-  v.src = st.fileUrl(P.media.path); v.load();
-  v.onloadedmetadata = () => { if (!P.media.duration) P.media.duration = v.duration; recalc(); };
-  v.onerror = () => toast(T('Video nejde přehrát v náhledu (formát). Přepis a export fungují dál.'), 5000);
+  clearTimeout(U.loadT); U.proxyTried = false;
+  const set = p => { v.src = st.fileUrl(p); v.load(); };
+  const fallback = why => { if (U.proxyTried) return; U.proxyTried = true; makeProxy(why); };
+  v.onloadedmetadata = () => { clearTimeout(U.loadT); if (!P.media.duration) P.media.duration = v.duration; if (P.media.video && !v.videoWidth) fallback('video'); recalc(); };
+  v.onerror = () => fallback('error');
+  if (P.media.proxy) { st.exists(P.media.proxy).then(ok => ok ? set(P.media.proxy) : (P.media.proxy = null, loadMedia())); return; }
+  if (P.media.video && NOPLAY.includes(P.media.vcodec)) { fallback('codec'); return; }
+  set(P.media.path);
+  U.loadT = setTimeout(() => { if (v.readyState < 1) fallback('timeout'); }, 6000);
+}
+async function makeProxy(why) {
+  const box = $('#pxBox'); if (box) { box.hidden = false; box.innerHTML = `<div>⚡ ${T('Připravuji plynulý náhled…')}</div><div class="prog"><i id="pxProg"></i></div><small>${why === 'manual' ? '' : T('Tenhle formát přehrávač neumí přímo. Export bude dál z originálu v plné kvalitě.')}</small>`; }
+  const r = await st.proxy(P.media.path);
+  if (box) box.hidden = true;
+  if (!r.ok) { toast(T('Náhled se nepodařilo připravit:') + ' ' + r.error, 6000); return; }
+  P.media.proxy = r.path; dirty(); const v = $('#vid'); const t = v.currentTime || 0; v.src = st.fileUrl(r.path); v.load(); v.onloadeddata = () => { v.currentTime = t; v.onloadeddata = null; };
+  toast('⚡ ' + T('Náhled je připravený'));
 }
 async function loadWave() { try { U.wave = await st.wave(P.media.path); drawTimeline(); } catch (e) {} }
 
@@ -86,6 +103,8 @@ async function transcribe(range) {
 /* ---------- vykreslení ---------- */
 function render() {
   const has = !!P.media;
+  const keepVid = $('#vid');   // přehrávač si nechat (jinak se ztratí načtené video a pozice)
+  if (keepVid) keepVid.remove();
   $('#app').innerHTML = `
   <header>
     <span class="logo">✂ Střih <b>AI</b></span>
@@ -100,13 +119,14 @@ function render() {
   </header>
   <main>${has ? `
     <section class="left">
-      <div class="player"><video id="vid" playsinline preload="auto"></video>${P.media.video ? '' : '<div class="aonly">🎙</div>'}<div class="sub" id="sub"></div></div>
+      <div class="player"><video id="vid" playsinline preload="auto"></video>${P.media.video ? '' : '<div class="aonly">🎙</div>'}<div class="sub" id="sub"></div><div class="pxbox" id="pxBox" hidden></div></div>
       <div class="transport">
         <button data-a="back">⏪ 5 s</button><button class="pri" data-a="play" id="bPlay">▶</button><button data-a="fwd">5 s ⏩</button>
         <span class="time" id="time">00:00 / 00:00</span>
         <button class="${U.playCuts ? 'on' : ''}" data-a="pcuts" title="P">✂ ${T('Přehrávat se střihy')}</button>
         <select id="rate" title="${T('Rychlost')}"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
         <button class="${U.showSub ? 'on' : ''}" data-a="sub" title="${T('Titulky v náhledu')}">CC</button>
+        <button class="ghost" data-a="proxy" title="${T('Když se náhled trhá nebo nehraje: vyrobí lehkou kopii jen pro přehrávání (export je dál z originálu)')}">⚡</button>
       </div>
       <div class="card" id="tools"></div>
     </section>
@@ -119,6 +139,7 @@ function render() {
   <footer ${has ? '' : 'hidden'}><div class="tlbar"><span>${T('Časová osa')}</span><span class="dim">· ${T('táhni = vybrat úsek, klik = přejít')}</span><span class="sp"></span>
     <span id="tlSelBox"></span><button class="ghost" data-a="zout">−</button><button class="ghost" data-a="zin">+</button></div>
     <div class="tlw" id="tlw"><canvas id="tl"></canvas></div></footer>`;
+  if (has && keepVid && keepVid.src) { const nv = $('#vid'); nv.replaceWith(keepVid); keepVid.id = 'vid'; }
   if (has) { renderTbar(); renderDoc(); renderTools(); bindPlayer(); drawStats(); requestAnimationFrame(drawTimeline); }
   bindDrop();
 }
@@ -207,14 +228,17 @@ function drawStats() {
 /* ---------- přehrávač ---------- */
 function bindPlayer() {
   const v = $('#vid'); if (!v) return;
+  if (v._bound) { const b = $('#bPlay'); if (b) b.textContent = v.paused ? '▶' : '⏸'; const r = $('#rate'); if (r) { r.value = String(v.playbackRate); r.onchange = e => { v.playbackRate = +e.target.value; }; } return; }
+  v._bound = true;
   v.onplay = v.onpause = () => { const b = $('#bPlay'); if (b) b.textContent = v.paused ? '▶' : '⏸'; };
   $('#rate').onchange = e => { v.playbackRate = +e.target.value; };
   const tick = () => {
     if (!document.body.contains(v)) return;
     const t = v.currentTime;
     if (!v.paused && U.playCuts && U.segs.length) {
-      const n = EDIT.nextPlay(U.segs, t);
-      if (n === -1) { v.pause(); } else if (n != null) v.currentTime = n;
+      // skočit o 2 snímky dřív, ať neproblikne začátek vystřiženého slova
+      const seg = U.segs.find(([a, b]) => t >= a - 0.001 && t < b);
+      if (!seg || t > seg[1] - 0.04) { const n = EDIT.nextPlay(U.segs, seg ? seg[1] + 0.001 : t); if (n === -1) { v.pause(); if (seg) v.currentTime = seg[1]; } else if (n != null && Math.abs(n - t) > 0.02) v.currentTime = n; }
     }
     const tm = $('#time'); if (tm) { const map = U.playCuts ? EDIT.mapper(U.segs) : null; const o = map ? map(t) : null; tm.textContent = U.playCuts && o != null ? fmt(o) + ' / ' + fmt(EDIT.total(U.segs)) : fmt(t) + ' / ' + fmt(P.media.duration); }
     hiCur(t); drawPlayhead(t); subtitle(t);
@@ -399,6 +423,7 @@ async function act(a, el) {
     case 'back': return v && seek(v.currentTime - 5);
     case 'fwd': return v && seek(v.currentTime + 5);
     case 'pcuts': U.playCuts = !U.playCuts; el.classList.toggle('on', U.playCuts); return;
+    case 'proxy': if (P.media.proxy) { toast(T('Náhled už je lehká kopie')); return; } return makeProxy('manual');
     case 'sub': U.showSub = !U.showSub; el.classList.toggle('on', U.showSub); return;
     case 'tr': return transcribe();
     case 'retr': if (!confirm(T('Přepsat znovu? Střihy a opravy textu se zahodí (jde vrátit přes Zpět).'))) return; pushUndo(); P.words = []; recalc(); renderTbar(); renderDoc(); renderTools(); return;
@@ -432,8 +457,8 @@ function init() {
   I18N.init();
   document.addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('[data-a]'); if (b && !b.disabled) { act(b.dataset.a, b); return; }
-    const m = e.target.closest && e.target.closest('[data-m]'); if (m) { const md = U.models.find(x => x.id === m.dataset.m); if (md && md.have) { P.model = md.id; renderDoc(); } return; }
-    const g = e.target.closest && e.target.closest('[data-get]'); if (g) { getModel(g.dataset.get); return; }
+    const g = e.target.closest && e.target.closest('[data-get]'); if (g) { if (!g.disabled) getModel(g.dataset.get); return; }   // tlačítko je uvnitř řádku modelu → musí být první
+    const m = e.target.closest && e.target.closest('[data-m]'); if (m) { const md = U.models.find(x => x.id === m.dataset.m); if (md && md.have) { P.model = md.id; renderDoc(); } else if (md) toast(T('Tenhle model nejdřív stáhni (tlačítko vpravo).')); return; }
     const ts = e.target.closest && e.target.closest('.ts'); if (ts) { seek(+ts.dataset.t); return; }
     const w = e.target.closest && e.target.closest('.w'); if (w && getSelection().isCollapsed && !w.isContentEditable) { seek(P.words[+w.dataset.i].s - 0.05); }
   });
@@ -473,8 +498,9 @@ function init() {
   bindTimeline();
   if (NATIVE) {
     st.onT(d => { if (!U.busy) return; Object.assign(U.busy, d); const p = $('#tprog'), t = $('#tpct'); if (p && d.phase === U.busy.phase && document.querySelector('.trbox h2')) { if (p) p.style.width = d.pct + '%'; if (t) t.textContent = d.pct + ' %'; const h = document.querySelector('.trbox h2'); if (h) h.textContent = '⏳ ' + (d.phase === 'audio' ? T('Připravuji zvuk…') : T('Přepisuji řeč…')); } else renderDoc(); });
+    st.onP(p => { const i = $('#pxProg'); if (i) i.style.width = p + '%'; });
     st.onX(p => { const i = $('#xprog'); if (i) i.style.width = p + '%'; });
-    st.onModel(d => { const b = $('#get-' + d.id); if (b) b.textContent = d.pct + ' %'; });
+    st.onModel(d => { U.dl = d; const b = $('#get-' + d.id); if (b) { b.disabled = true; b.textContent = d.retry ? T('Navazuji…') + ' ' + d.pct + ' %' : d.pct + ' % · ' + d.mb + ' MB'; } });
     // automatické ukládání
     setInterval(() => { if (P.media && U.dirty) st.autosave(Object.assign(projData(), {file:P.file})); }, 10000);
   }
@@ -491,9 +517,10 @@ function init() {
   else $('#app').insertAdjacentHTML('beforeend', `<p class="dim" style="position:fixed;bottom:8px;left:12px">${T('Ukázka v prohlížeči – přepis a export fungují jen v aplikaci.')}</p>`);
 }
 async function getModel(id) {
-  const b = $('#get-' + id); if (b) { b.disabled = true; b.textContent = '0 %'; }
+  const b = $('#get-' + id); if (b) { b.disabled = true; b.textContent = T('Připojuji…'); }
   const r = await st.modelGet(id);
-  if (!r.ok) { alert(T('Stažení modelu selhalo:') + ' ' + r.error); }
-  U.models = await st.models(); if (r.ok) P.model = id; renderDoc();
+  U.dl = null;
+  if (!r.ok) alert(T('Stažení modelu selhalo:') + ' ' + r.error + '\n\n' + T('Zkontroluj internet a zkus to znovu – stahování naváže, kde skončilo.'));
+  U.models = await st.models(); if (r.ok) { P.model = id; toast('✅ ' + T('Model stažený – funguje i bez internetu')); } renderDoc();
 }
 init();

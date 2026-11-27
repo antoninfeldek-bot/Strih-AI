@@ -72,11 +72,13 @@ async function probe(file) {
     p.stderr.on('data', d => { err += d; });
     p.on('error', e => res('ERROR ' + e.message)); p.on('close', () => res(err));
   });
+  const vc = /Stream #[^\n]*Video: (\w+)/.exec(s);
   const m = /Duration: (\d+):(\d+):([\d.]+)/.exec(s), v = /Video: .*?, (\d{2,5})x(\d{2,5})[ ,]/.exec(s), f = /([\d.]+) fps/.exec(s);
   return {
     duration: m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0,
     w: v ? +v[1] : 0, h: v ? +v[2] : 0, fps: f ? +f[1] : 0,
     video: /Stream #.*Video:/.test(s) && !/Video: (mjpeg|png).*attached pic/.test(s), audio: /Stream #.*Audio:/.test(s),
+    vcodec: vc ? vc[1] : '',
     error: m ? '' : (s.trim().split('\n').slice(-2).join(' ') || 'FFmpeg nic nevrátil').slice(0, 300),
   };
 }
@@ -111,6 +113,34 @@ ipcMain.handle('st:autoload', () => { try { return JSON.parse(fs.readFileSync(pa
 ipcMain.handle('st:show', (e, file) => shell.showItemInFolder(file));
 ipcMain.handle('st:info', () => ({ version: app.getVersion(), platform: process.platform, whisper: !!whisperBin(), cpus: os.cpus().length }));
 
+/* ---------- náhledová kopie (když přehrávač formát neumí nebo se trhá) ----------
+   H.264 720p, klíčový snímek každých 0,5 s → okamžité skoky na střihy. Export jde vždy z originálu. */
+let px = null;
+ipcMain.handle('st:proxy', async (e, file) => {
+  const dir = path.join(app.getPath('userData'), 'proxy'); fs.mkdirSync(dir, { recursive: true });
+  let st = { size: 0, mtimeMs: 0 }; try { st = fs.statSync(file); } catch (x) {}
+  const key = require('crypto').createHash('md5').update(file + st.size + st.mtimeMs).digest('hex').slice(0, 16), out = path.join(dir, key + '.mp4');
+  if (fs.existsSync(out)) return { ok: true, path: out };
+  if (px) return { ok: false, error: 'už se připravuje' };
+  const info = await probe(file), tmp = out + '.part.mp4';
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', file];
+  if (info.video) args.push('-map', '0:v:0', '-vf', 'scale=-2:min(720\\,ih)', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'fastdecode', '-crf', '26', '-g', '15', '-pix_fmt', 'yuv420p');
+  else args.push('-vn');
+  if (info.audio) args.push('-map', '0:a:0', '-c:a', 'aac', '-b:a', '128k');
+  args.push('-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp);
+  px = {};
+  try {
+    await new Promise((res, rej) => {
+      const p = spawn(FF, args, { stdio: ['ignore', 'pipe', 'pipe'] }); px.p = p; let err = '';
+      p.stdout.on('data', d => { const m = /out_time_us=(\d+)/.exec(String(d)); if (m && info.duration) send('st:pprogress', Math.min(99, Math.round(+m[1] / 1e6 / info.duration * 100))); });
+      p.stderr.on('data', d => { err = (err + d).slice(-2000); });
+      p.on('error', rej); p.on('close', c => c === 0 ? res() : rej(new Error(err.trim().split('\n').pop() || 'chyba ' + c)));
+    });
+    fs.renameSync(tmp, out); return { ok: true, path: out };
+  } catch (er) { try { fs.unlinkSync(tmp); } catch (x) {} return { ok: false, error: er.message }; }
+  finally { px = null; }
+});
+
 /* ---------- průběh zvuku (waveform): 100 hodnot za sekundu ---------- */
 ipcMain.handle('st:wave', async (e, file) => {
   const rate = 8000, per = 80;   // 8 kHz, 80 vzorků = 10 ms
@@ -130,27 +160,51 @@ ipcMain.handle('st:wave', async (e, file) => {
 /* ---------- modely ---------- */
 ipcMain.handle('st:models', () => MODELS.map(m => ({ id: m.id, name: m.name, size: m.size, have: !!modelPath(m), bundled: fs.existsSync(path.join(MODELS_BUNDLED, m.file)) })));
 let dl = null;
+// stažení modelu: navazuje po výpadku (Range), hlídá zaseknutí, až 8 pokusů
 ipcMain.handle('st:modelGet', async (e, id) => {
   const m = MODELS.find(x => x.id === id); if (!m) return { ok: false, error: 'neznámý model' };
   if (modelPath(m)) return { ok: true };
-  if (dl) return { ok: false, error: 'už se stahuje' };
+  if (dl) return { ok: false, error: 'už se stahuje jiný model' };
   fs.mkdirSync(MODELS_USER(), { recursive: true });
   const tmp = path.join(MODELS_USER(), m.file + '.part'), url = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + m.file;
-  dl = { id };
+  dl = { id }; let lastErr = '';
   try {
-    const r = await net.fetch(url); if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    const total = +r.headers.get('content-length') || m.size * 1e6; let got = 0, last = -1;
-    const out = fs.createWriteStream(tmp), rd = r.body.getReader();
-    for (;;) {
-      const { done, value } = await rd.read(); if (done) break;
-      got += value.length; if (!out.write(Buffer.from(value))) await new Promise(ok => out.once('drain', ok));
-      const pct = Math.floor(got / total * 100); if (pct !== last) { last = pct; send('st:modelProgress', { id, pct }); }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      let have = 0; try { have = fs.statSync(tmp).size; } catch (x) {}
+      const ac = new AbortController(); let stall = null;
+      const kick = () => { clearTimeout(stall); stall = setTimeout(() => ac.abort(), 30000); };   // 30 s bez dat = zaseklé
+      try {
+        kick();
+        const r = await net.fetch(url, { headers: have ? { Range: 'bytes=' + have + '-' } : {}, signal: ac.signal });
+        if (r.status === 416) { clearTimeout(stall); break; }   // už je celé
+        if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+        if (have && r.status !== 206) have = 0;                // server nenavázal → od začátku
+        const len = +r.headers.get('content-length') || 0, total = len ? have + len : 0;
+        const out = fs.createWriteStream(tmp, { flags: have ? 'a' : 'w' }), rd = r.body.getReader();
+        let got = have, last = -1;
+        try {
+          for (;;) {
+            const { done, value } = await rd.read(); if (done) break;
+            kick(); got += value.length;
+            if (!out.write(Buffer.from(value))) await new Promise(ok => out.once('drain', ok));
+            const pct = total ? Math.floor(got / total * 100) : 0;
+            if (pct !== last) { last = pct; send('st:modelProgress', { id, pct, mb: Math.round(got / 1e6), retry: attempt > 0 && got - have < 2e6 }); }
+          }
+        } finally { clearTimeout(stall); await new Promise(ok => out.end(ok)); }
+        if (total && got < total) throw new Error('spojení přerušeno');
+        break;
+      } catch (er) {
+        clearTimeout(stall); lastErr = ac.signal.aborted ? 'spojení se zaseklo' : er.message;
+        if (attempt === 7) throw new Error(lastErr);
+        send('st:modelProgress', { id, pct: 0, mb: 0, retry: true });
+        await new Promise(ok => setTimeout(ok, 2000 + attempt * 2000));
+      }
     }
-    await new Promise(ok => out.end(ok));
-    if (got < total * 0.98) throw new Error('stažení se nedokončilo');
+    const sz = fs.statSync(tmp).size;
+    if (sz < m.size * 0.9e6) throw new Error('soubor je neúplný (' + Math.round(sz / 1e6) + ' MB)');
     fs.renameSync(tmp, path.join(MODELS_USER(), m.file));
     return { ok: true };
-  } catch (er) { try { fs.unlinkSync(tmp); } catch (x) {} return { ok: false, error: er.message }; }
+  } catch (er) { return { ok: false, error: er.message || lastErr }; }   // .part zůstane – příště se naváže
   finally { dl = null; }
 });
 
